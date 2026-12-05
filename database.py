@@ -33,9 +33,29 @@ def setup_indexes(col):
     col.create_index([("kecamatan", ASCENDING), ("kelurahan", ASCENDING)])
 
 
+KOLOM_KK = ("alamat", "rt", "rw", "kelurahan", "kecamatan", "kota", "provinsi",
+            "status_rumah", "daya_listrik", "sumber_air", "luas_rumah_m2")
+
+
+def simpan_kk(col, doc):
+    rumah = {k: doc[k] for k in KOLOM_KK}
+    col.database["keluarga"].update_one({"_id": doc["no_kk"]}, {"$setOnInsert": rumah}, upsert=True)
+
+
+def reset_penduduk(col):
+    col.delete_many({})
+    col.database["keluarga"].delete_many({})
+
+
 def load_df(col, query=None):
     """Ambil data dari MongoDB -> DataFrame, lengkap dengan kolom umur."""
     docs = list(col.find(query or {}, {"_id": 0}))
+    nomor = list({d["no_kk"] for d in docs})
+    keluarga = {d["_id"]: d for d in col.database["keluarga"].find({"_id": {"$in": nomor}})}
+    for doc in docs:
+        if doc["no_kk"] in keluarga:
+            rumah = keluarga[doc["no_kk"]]
+            doc.update({k: rumah[k] for k in KOLOM_KK})
     df = pd.DataFrame(docs)
     if df.empty:
         return df
@@ -59,18 +79,34 @@ def nik_exists(col, nik):
 
 
 def find_kk_member(col, no_kk):
-    return col.find_one({"no_kk": no_kk}, {"_id": 0})
+    return (col.database["keluarga"].find_one({"_id": no_kk}, {"_id": 0})
+            or col.find_one({"no_kk": no_kk}, {"_id": 0}, sort=[("_id", 1)]))
 
 
 def insert_one(col, doc):
-    col.insert_one(doc)
+    simpan_kk(col, doc)
+    col.insert_one({k: v for k, v in doc.items() if k not in KOLOM_KK})
 
 
 def insert_many(col, docs):
-    col.insert_many(docs)
+    keluarga = {}
+    for doc in docs:
+        keluarga.setdefault(doc["no_kk"], doc)
+    for doc in keluarga.values():
+        simpan_kk(col, doc)
+    col.insert_many([{k: v for k, v in doc.items() if k not in KOLOM_KK} for doc in docs])
 
 
 def update_by_nik(col, nik, values):
+    values = dict(values)
+    if "alamat" in values:
+        anggota = col.find_one({"nik": nik}, {"no_kk": 1})
+        if not anggota:
+            return 0
+        kk = anggota["no_kk"]
+        rumah = find_kk_member(col, kk)
+        simpan_kk(col, {**rumah, "no_kk": kk})
+        col.database["keluarga"].update_one({"_id": kk}, {"$set": {"alamat": values.pop("alamat")}})
     return col.update_one({"nik": nik}, {"$set": values}).modified_count
 
 

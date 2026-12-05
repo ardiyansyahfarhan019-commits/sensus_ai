@@ -184,7 +184,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     col = db.get_collection()
     if a.reset:
-        col.delete_many({})
+        db.reset_penduduk(col)
     db.setup_indexes(col)
     docs = generate_penduduk(a.jumlah)
     db.insert_many(col, docs)

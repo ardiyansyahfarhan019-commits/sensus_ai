@@ -1,8 +1,8 @@
 [theme]
 base = "light"
-primaryColor = "#0F766E"
-backgroundColor = "#F3F6F9"
-secondaryBackgroundColor = "#FFFFFF"
+primaryColor = "#08685a"
+backgroundColor = "#F8FAF7"
+secondaryBackgroundColor = "#EDF2ED"
 textColor = "#1F2933"
 font = "sans serif"
 
@@ -12,3 +12,4 @@ headless = false
 
 [browser]
 gatherUsageStats = false
+
