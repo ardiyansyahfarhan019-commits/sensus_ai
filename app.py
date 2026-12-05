@@ -669,12 +669,14 @@ def halaman_pengaturan(col, ucol, me):
 
 # ============================================================== LOGIN
 MAX_GAGAL = 5
+BRAND = '<div class="brand"><span class="brand-symbol" aria-hidden="true"></span><span>Data<b>Sensus</b></span></div>'
 
 
 def halaman_login(ucol):
-    st.markdown('<div class="masthead">DataSensus</div>', unsafe_allow_html=True)
     with st.container(key="loginbox"):
-        st.markdown('<h1>Akses petugas</h1>', unsafe_allow_html=True)
+        st.markdown(BRAND, unsafe_allow_html=True)
+        st.title("Masuk ke DataSensus", anchor=False)
+        st.caption("Gunakan akun petugas atau admin.")
         gagal = st.session_state.get("gagal_login", 0)
         if gagal >= MAX_GAGAL:
             return st.error("Terlalu banyak percobaan gagal. Muat ulang halaman untuk mencoba lagi.")
@@ -710,7 +712,7 @@ def navbar(user, role):
     """Navbar atas dengan menu dan dropdown profil."""
     with st.container(key="navbar"):
         c1, c2, c3 = st.columns([1.7, 7.6, 1.9], vertical_alignment="center")
-        c1.markdown('<div class="brand"><span class="brand-symbol" aria-hidden="true"></span><span>Data<b>Sensus</b></span></div>', unsafe_allow_html=True)
+        c1.markdown(BRAND, unsafe_allow_html=True)
         menu = st.session_state.get("menu_nav", MENU[role][0])
         aktif = {"Tambah penduduk": "Penduduk", "Tinjau penduduk": "Pemeriksaan data"}.get(menu, menu)
         with c2, st.container(key="navlinks", horizontal=True, gap="small"):

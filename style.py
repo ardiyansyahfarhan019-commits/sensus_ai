@@ -18,9 +18,8 @@ CSS = """
 .stApp {background:#f8faf7;color:var(--ink)}
 [data-testid="stHeader"], [data-testid="stToolbar"], #MainMenu, footer {display:none}
 .block-container {max-width:1300px;padding:1.4rem clamp(1.1rem,4vw,3.5rem) 4rem}
-.masthead {background:#fff;border:1px solid var(--line);border-radius:12px;padding:.55rem 1rem}
 .st-key-navbar {background:transparent;border-bottom:1px solid var(--line);padding:.1rem 0 .3rem}
-.brand,.masthead {font:750 1.4rem/1.1 Jakarta,sans-serif;letter-spacing:-.065em;color:var(--ink);white-space:nowrap}
+.brand {font:750 1.4rem/1.1 Jakarta,sans-serif;letter-spacing:-.065em;color:var(--ink);white-space:nowrap}
 .brand b {color:var(--accent);font-weight:500}
 .st-key-navbar [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,auto) minmax(8rem,1fr);align-items:center;gap:1rem}
 .st-key-navbar [data-testid="stColumn"] {width:100%;min-width:0}
@@ -52,8 +51,17 @@ CSS = """
 }
 .st-key-navbar .st-key-navtools button:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .st-key-navtools [data-testid="stPopover"] button [data-testid="stIconMaterial"]:last-child:not(:first-child) {display:none}
-.st-key-loginbox {max-width:25rem;margin:clamp(2rem,10vh,7rem) auto 0;padding-top:1.4rem}
-.st-key-loginbox h1,.page-head h1 {font:650 clamp(2rem,4vw,3.25rem)/1.12 Jakarta,sans-serif;letter-spacing:-.055em;color:var(--ink);padding:0}
+.st-key-loginbox {
+  max-width:29rem;margin:clamp(1.5rem,9vh,6rem) auto 0;
+  padding:clamp(1.15rem,5vw,2.5rem);background:#fff;border:1px solid var(--line);
+  border-top:3px solid var(--accent);border-radius:10px
+}
+.st-key-loginbox .brand {display:inline-flex;align-items:center;gap:.45rem;margin-bottom:.6rem}
+.st-key-loginbox h1 {font-size:clamp(1.75rem,5.4vw,2.45rem)}
+.st-key-loginbox input {min-height:44px}
+.st-key-loginbox [data-testid="stFormSubmitButton"] button {min-height:44px}
+.st-key-loginbox h1,.page-head h1 {font-family:Jakarta,sans-serif;font-weight:650;line-height:1.12;letter-spacing:-.055em;color:var(--ink);padding:0}
+.page-head h1 {font-size:clamp(2rem,4vw,3.25rem)}
 .page-head {margin:1.25rem 0 .65rem}
 .page-head p {color:#526055;max-width:72ch;margin:.55rem 0 0}
 .page-head p:empty {display:none}
@@ -110,7 +118,7 @@ CSS_GELAP = """
        --background-color:#14201c;--secondary-background-color:#23352d;--primary-color:#8ddbb7}
 .stApp {color-scheme:dark;background:#14201c;color:var(--ink)}
 .stApp :is(p,label,small),.stApp [data-testid="stMetricLabel"] {color:inherit}
-.masthead,.st-key-kpi,.st-key-intel_summary {background:#23352d;border-color:var(--line)}
+.st-key-loginbox,.st-key-kpi,.st-key-intel_summary {background:#23352d;border-color:var(--line)}
 .st-key-navbar [data-testid="stPopover"] button,
 .stApp [data-testid="stBaseButton-secondary"] {background:#23352d;color:var(--ink);border-color:var(--line)}
 .st-key-navlinks button[kind="primary"],.st-key-filter_temuan button[kind="primary"],
