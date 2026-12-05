@@ -40,7 +40,8 @@ for role, uname in [("admin", "admin"), ("user", "user")]:
     menu = [b.label for b in at.button if b.key and b.key.startswith("nav_")]
     if role == "admin":
         at.button(key="nav_Kelola data").click().run()
-        catatan = next(x for x in at.selectbox if x.label == "Catatan penduduk")
+        at.pills(key="mode_kelola").set_value("Cari catatan").run()
+        catatan = next(x for x in at.selectbox if x.label == "Pilih penduduk")
         catatan.set_value(col.find_one()["nik"]).run()
         sebelum = col.count_documents({})
         next(b for b in at.button if b.label == "Simulasi").click().run()

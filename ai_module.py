@@ -75,19 +75,19 @@ def deteksi_anomali(df, pakai_ml=True):
     n_kepala = d.groupby("no_kk")["hubungan_keluarga"].transform(lambda s: (s == "Kepala Keluarga").sum())
 
     aturan = {
-        "Umur <17 th tetapi status perkawinan bukan 'Belum Kawin'":
+        "Periksa status perkawinan untuk warga di bawah 17 tahun.":
             (d["umur"] < 17) & (d["status_perkawinan"] != "Belum Kawin"),
-        "Umur <15 th tercatat bekerja/berpenghasilan":
+        "Periksa pekerjaan atau penghasilan untuk warga di bawah 15 tahun.":
             (d["umur"] < 15) & ((~d["pekerjaan"].isin(["Pelajar/Mahasiswa", "Belum/Tidak Bekerja"]))
                                 | (d["penghasilan_bulanan"] > 0)),
-        "Berpenghasilan tetapi pekerjaan 'Belum/Tidak Bekerja' / 'Pelajar'":
+        "Penghasilan tercatat untuk warga berstatus pelajar atau belum bekerja.":
             (d["penghasilan_bulanan"] > 0) & d["pekerjaan"].isin(["Belum/Tidak Bekerja", "Pelajar/Mahasiswa"]),
-        "Umur <20 th berpendidikan S2/S3": (d["umur"] < 20) & (d["pend_ord"] >= 6),
-        "Kepala keluarga berumur <17 th":
+        "Pendidikan S2/S3 tercatat untuk warga di bawah 20 tahun.": (d["umur"] < 20) & (d["pend_ord"] >= 6),
+        "Kepala keluarga tercatat berusia di bawah 17 tahun.":
             (d["umur"] < 17) & (d["hubungan_keluarga"] == "Kepala Keluarga"),
-        "Kemungkinan data ganda (nama + tanggal lahir sama)":
+        "Nama dan tanggal lahir sama dengan catatan lain.":
             d.duplicated(["nama", "tanggal_lahir"], keep=False),
-        "KK tidak memiliki tepat satu kepala keluarga": n_kepala != 1,
+        "Jumlah kepala keluarga di KK ini tidak tepat satu.": n_kepala != 1,
     }
     pesan = [[] for _ in range(len(d))]
     for teks, mask in aturan.items():
