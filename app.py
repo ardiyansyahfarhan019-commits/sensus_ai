@@ -395,7 +395,7 @@ def analisis_kelompok(df):
 
 
 def ringkasan_ai(df, role):
-    st.header("Analisis rumah tangga")
+    st.header("Analisis AI (Scikit-learn)")
     analisis = analisis_kelompok(df)
     if analisis is None:
         return
@@ -798,7 +798,7 @@ def main():
             else:
                 halaman_validasi(col, df)
 
-    st.caption("Data sensus fiktif untuk pembelajaran.")
+    st.caption("Data sensus untuk pembelajaran.")
 
 
 main()
