@@ -12,6 +12,7 @@ from utils import validasi_nik
 
 FITUR = ["pendapatan_per_kapita", "rasio_ketergantungan", "rata_pendidikan",
          "luas_per_kapita", "daya_listrik", "status_rumah_ord", "air_ord"]
+BATAS_SILHOUETTE = 1500
 NAMA_KELOMPOK = {
     2: ["Rentan", "Sejahtera"],
     3: ["Rentan", "Menengah", "Sejahtera"],
@@ -52,8 +53,18 @@ def latih_model(hh, k=3):
     urut = (hh.assign(c=km.labels_).groupby("c")["pendapatan_per_kapita"].mean().sort_values().index.tolist())
     mapping = {c: NAMA_KELOMPOK[k][i] for i, c in enumerate(urut)}
     pca = PCA(n_components=2, random_state=42).fit(X)
+    labels = km.labels_
+    indeks = np.arange(len(X))
+    if len(indeks) > BATAS_SILHOUETTE:
+        acak = np.random.default_rng(42).permutation(indeks)
+        # Sertakan perwakilan setiap kelompok walau kelompoknya sangat kecil.
+        _, pertama = np.unique(labels[acak], return_index=True)
+        tetap = acak[pertama]
+        sisa = acak[~np.isin(acak, tetap)]
+        indeks = np.concatenate([tetap, sisa[:BATAS_SILHOUETTE - len(tetap)]])
     model = {"scaler": scaler, "km": km, "pca": pca, "mapping": mapping,
-             "silhouette": float(silhouette_score(X, km.labels_)), "urutan": NAMA_KELOMPOK[k]}
+             "silhouette": float(silhouette_score(X[indeks], labels[indeks])),
+             "jumlah_silhouette": len(indeks), "urutan": NAMA_KELOMPOK[k]}
     out = hh.copy()
     out["kelompok"] = [mapping[c] for c in km.labels_]
     out[["pc1", "pc2"]] = pca.transform(X)

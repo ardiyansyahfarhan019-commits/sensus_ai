@@ -21,7 +21,7 @@ def buat_nik(kode_wilayah, tgl, jk, seq):
 def validasi_nik(nik, tgl, jk):
     """Kembalikan daftar masalah pada NIK (list kosong = valid)."""
     nik = str(nik)
-    if not (nik.isdigit() and len(nik) == 16):
+    if not (nik.isascii() and nik.isdigit() and len(nik) == 16):
         return ["NIK bukan 16 digit angka"]
     masalah = []
     dd, mm, yy = int(nik[6:8]), int(nik[8:10]), int(nik[10:12])

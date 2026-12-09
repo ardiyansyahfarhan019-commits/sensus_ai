@@ -4,12 +4,14 @@ Catatan: tampilan (CSS, warna, tema grafik) ada di style.py; fungsi-fungsi halam
 """
 from datetime import date, datetime
 import random
+from hashlib import sha256
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 import ai_module as ai
 import auth
@@ -18,6 +20,8 @@ from constants import *
 from generate_data import generate_penduduk
 from style import CSS, CSS_GELAP, PALET, WARNA_KEL, WARNA_JK, CHART_CFG
 from utils import buat_nik, hitung_umur, validasi_nik, LABEL_UMUR
+
+MINIMUM_PASSWORD = 6 if db.MODE_DEMO else 12
 
 st.set_page_config(page_title="DataSensus", layout="wide", initial_sidebar_state="collapsed")
 st.markdown(CSS + (CSS_GELAP if st.session_state.get("gelap") else ""), unsafe_allow_html=True)
@@ -62,7 +66,7 @@ def get_col():
 @st.cache_resource
 def get_users_col():
     ucol = db.get_users_collection()
-    auth.setup(ucol)
+    auth.setup(ucol, demo=db.MODE_DEMO)
     return ucol
 
 
@@ -76,13 +80,41 @@ def log_aksi(aksi, detail=""):
     auth.catat_log(get_log_col(), st.session_state.user["username"], aksi, detail)
 
 
+def admin_aktif():
+    sesi = st.session_state.get("user")
+    akun = auth.pengguna_aktif(get_users_col(), sesi["username"]) if sesi else None
+    return bool(akun and akun["role"] == "admin")
+
+
 def rupiah(x):
     return f"Rp {x:,.0f}".replace(",", ".")
 
 
 # ============================================================== DASHBOARD
-def halaman_dashboard(col, df):
+KOLOM_RINGKASAN = (
+    "nik", "no_kk", "nama", "tanggal_lahir", "jenis_kelamin", "kelurahan", "kecamatan", "agama",
+    "pendidikan", "pekerjaan", "penghasilan_bulanan", "daya_listrik", "luas_rumah_m2", "status_rumah", "sumber_air",
+)
+
+
+def halaman_dashboard(df):
     page_head("Ringkasan penduduk")
+    kiri, kanan = st.columns(2)
+    kec = kiri.selectbox("Kecamatan", ["Semua kecamatan", *sorted(df.kecamatan.dropna().unique())])
+    if kec != "Semua kecamatan":
+        df = df[df.kecamatan == kec]
+    kel = kanan.selectbox("Kelurahan", ["Semua kelurahan", *sorted(df.kelurahan.dropna().unique())], key=f"ringkasan_kel_{kec}")
+    if kel != "Semua kelurahan":
+        df = df[df.kelurahan == kel]
+    utama = df[["nama", "tanggal_lahir", "jenis_kelamin", "kelurahan", "kecamatan", "no_kk"]]
+    kosong = (utama.isna() | utama.eq("")).any(axis=1).sum()
+    if kosong:
+        st.warning(f"{kosong} catatan belum lengkap pada kolom identitas atau wilayah.")
+    agregat = df.groupby(["kecamatan", "kelurahan"], dropna=False).agg(
+        penduduk=("nik", "size"), keluarga=("no_kk", "nunique")
+    ).reset_index()
+    st.download_button("Unduh ringkasan wilayah (CSV)", agregat.to_csv(index=False), "ringkasan_wilayah.csv",
+                       mime="text/csv", on_click="ignore")
     n_kk = df["no_kk"].nunique()
     tanggungan = ((df.umur < 15) | (df.umur >= 65)).sum()
     produktif = ((df.umur >= 15) & (df.umur < 65)).sum()
@@ -126,7 +158,8 @@ def halaman_dashboard(col, df):
     a, b = st.columns(2)
     with a, kartu("agama"):
         st.subheader("Komposisi Agama")
-        fig = px.pie(db.agg_count(col, "agama"), names="agama", values="jumlah", hole=0.55,
+        agama = df["agama"].value_counts().rename_axis("agama").reset_index(name="jumlah")
+        fig = px.pie(agama, names="agama", values="jumlah", hole=0.55,
                      color_discrete_sequence=PALET)
         fig.update_traces(textposition="inside", textinfo="percent", insidetextorientation="horizontal",
                           marker=dict(line=dict(color="white", width=2)))
@@ -155,18 +188,58 @@ def halaman_dashboard(col, df):
     with d, kartu("penghasilan"):
         st.subheader("Distribusi Penghasilan Bulanan")
         st.caption("Hanya penduduk yang berpenghasilan")
-        fig = px.histogram(df[df.penghasilan_bulanan > 0], x="penghasilan_bulanan", nbins=30)
-        fig.update_traces(marker_color=PALET[2], marker_line=dict(color="white", width=1))
-        fig.update_layout(bargap=0.04)
-        fig.update_xaxes(title="Penghasilan per bulan (Rp)", tickformat=",")
-        fig.update_yaxes(title="Jumlah orang")
-        tampilkan(fig, 400, legenda=False)
+        penghasilan = df.loc[df.penghasilan_bulanan > 0, "penghasilan_bulanan"]
+        if penghasilan.empty:
+            st.info("Belum ada penduduk berpenghasilan pada wilayah ini.")
+        else:
+            jumlah, tepi = np.histogram(penghasilan, bins=30 if penghasilan.nunique() > 1 else 1)
+            lebar = np.diff(tepi)
+            fig = go.Figure(go.Bar(
+                x=tepi[:-1] + lebar / 2, y=jumlah, width=lebar * 0.96,
+                customdata=np.column_stack((tepi[:-1], tepi[1:])),
+                hovertemplate="Rp %{customdata[0]:,.0f}–%{customdata[1]:,.0f}<br>%{y} orang<extra></extra>",
+                marker=dict(color=PALET[2], line=dict(color="white", width=1)),
+            ))
+            fig.update_xaxes(title="Penghasilan per bulan (Rp)", tickformat=",")
+            fig.update_yaxes(title="Jumlah orang")
+            tampilkan(fig, 400, legenda=False)
+    return df
 
 
 # ============================================================== DATA PENDUDUK
-def halaman_data(df, role="user"):
+KOLOM_PETUGAS = ["nama", "kelurahan", "kecamatan", "umur", "nik", "no_kk", "jenis_kelamin"]
+KOLOM_EKSPOR = [*KOLOM_PETUGAS, "hubungan_keluarga", "pendidikan", "pekerjaan", "penghasilan_bulanan"]
+
+
+def csv_penduduk(df):
+    # Perlakukan nilai yang bisa dibaca sebagai rumus spreadsheet sebagai teks.
+    data = df.copy()
+    for kolom in data.select_dtypes(include=["object", "string"]):
+        data[kolom] = data[kolom].map(
+            lambda nilai: "'" + nilai if isinstance(nilai, str) and nilai.lstrip().startswith(("=", "+", "-", "@")) else nilai
+        )
+    return data.to_csv(index=False).encode("utf-8-sig")
+
+
+def ekspor_admin(data, aksi):
+    username = st.session_state.user["username"]
+    pengguna, log = get_users_col(), get_log_col()
+
+    def buat_csv():
+        akun = auth.pengguna_aktif(pengguna, username)
+        if not akun or akun["role"] != "admin":
+            raise PermissionError("Hak akses ekspor telah berubah.")
+        df = data()
+        hasil = csv_penduduk(df)
+        auth.catat_log(log, username, aksi, f"{len(df)} catatan")
+        return hasil
+
+    return buat_csv
+
+
+def halaman_data(col, role="user"):
     page_head("Penduduk", "Telusuri register berdasarkan nama dan wilayah.")
-    if df.empty:
+    if not col.count_documents({}, limit=1):
         return st.info("Register penduduk masih kosong.")
     filter_keys = ("penduduk_kecamatan", "penduduk_jk", "penduduk_umur")
     aktif = sum(bool(st.session_state.get(k)) for k in filter_keys)
@@ -179,41 +252,40 @@ def halaman_data(df, role="user"):
         cari = pencarian.text_input(
             "Cari penduduk", label_visibility="collapsed",
             placeholder="Cari nama, NIK, atau nomor KK" if role == "admin" else "Cari nama penduduk",
+            key="cari_register",
         )
         with filter_box.popover(f"Filter ({aktif})" if aktif else "Filter"):
-            kec = st.multiselect("Kecamatan", sorted(df.kecamatan.unique()), key=filter_keys[0])
+            kec = st.multiselect("Kecamatan", db.daftar_kecamatan(col), key=filter_keys[0])
             jk = st.multiselect("Jenis kelamin", JK, key=filter_keys[1])
             kel_umur = st.multiselect("Kelompok umur", LABEL_UMUR, key=filter_keys[2])
             st.button("Reset filter", disabled=not aktif, on_click=st.session_state.update,
                       args=(dict.fromkeys(filter_keys, []),))
-    h = df
-    if kec:
-        h = h[h.kecamatan.isin(kec)]
-    if jk:
-        h = h[h.jenis_kelamin.isin(jk)]
-    if kel_umur:
-        h = h[h.kelompok_umur.isin(kel_umur)]
-    if cari:
-        cocok = h.nama.str.contains(cari.strip(), case=False, regex=False)
-        if role == "admin":
-            cocok |= h.nik.str.contains(cari, regex=False) | h.no_kk.str.contains(cari, regex=False)
-        h = h[cocok]
-
+    query = db.filter_penduduk(col, cari.strip(), kec, jk, kel_umur, role == "admin")
+    jumlah = col.count_documents(query)
+    if not jumlah:
+        return st.info("Tidak ada penduduk yang cocok. Coba nama lain atau ubah filter.")
+    ukuran = 50
+    batas = (jumlah + ukuran - 1) // ukuran
+    identitas = sha256(repr((cari, kec, jk, kel_umur, batas)).encode()).hexdigest()[:16]
+    halaman = st.number_input("Halaman", 1, batas, key=f"register_{identitas}") if batas > 1 else 1
+    h = db.load_df(col, query, skip=(halaman - 1) * ukuran, limit=ukuran,
+                   fields=None if role == "admin" else KOLOM_PETUGAS)
+    if h.empty:
+        return st.info("Data berubah. Muat ulang register untuk melihat hasil terbaru.")
     if role == "admin":
         unduhan.download_button(
-            "Unduh CSV", h.drop(columns=["kelompok_umur"]).to_csv(index=False).encode("utf-8"),
-            "data_penduduk.csv", "text/csv", disabled=h.empty,
+            "Unduh CSV", ekspor_admin(
+                lambda: db.load_df(col, query, fields=KOLOM_EKSPOR).reindex(columns=KOLOM_EKSPOR),
+                "ekspor_penduduk",
+            ), "data_penduduk.csv", "text/csv",
         )
-
-    st.caption(f"Menampilkan **{len(h):,}** dari {len(df):,} penduduk")
+    st.caption(f"Menampilkan {len(h)} dari {jumlah:,} hasil · halaman {halaman} dari {batas}")
     utama = ["nama", "kelurahan", "kecamatan", "umur", "nik", "no_kk"]
     tampil = h[utama + [k for k in h if k not in utama and k != "kelompok_umur"]].copy()
     if role != "admin":      # user: data sensitif disamarkan & penghasilan disembunyikan
         for k in ("nik", "no_kk"):
             tampil[k] = tampil[k].str[:6] + "******" + tampil[k].str[-4:]
-        tampil = tampil.drop(columns=["penghasilan_bulanan"])
-    if h.empty:
-        return st.info("Tidak ada penduduk yang cocok. Coba nama lain atau ubah filter.")
+        tampil = tampil[KOLOM_PETUGAS]
     labels = {k: k.replace("_", " ").capitalize() for k in tampil}
     labels.update(nik="NIK", no_kk="Nomor KK", rt="RT", rw="RW", luas_rumah_m2="Luas rumah (m²)",
                   penghasilan_bulanan="Penghasilan per bulan (Rp)")
@@ -242,29 +314,87 @@ def edit_penduduk(col, h):
             pend = e1.selectbox("Pendidikan", PENDIDIKAN, PENDIDIKAN.index(r.pendidikan))
             pek = e2.selectbox("Pekerjaan", PEKERJAAN, PEKERJAAN.index(r.pekerjaan))
             gaji = e1.number_input("Penghasilan bulanan (Rp)", 0, 500_000_000, int(r.penghasilan_bulanan), 100_000)
+            hubungan = e2.selectbox("Hubungan dalam keluarga", HUBUNGAN, HUBUNGAN.index(r.hubungan_keluarga))
+            lahir = e1.date_input("Tanggal lahir", r.tanggal_lahir.date(), min_value=date(1900, 1, 1), max_value=date.today())
+            jk = e2.selectbox("Jenis kelamin", JK, JK.index(r.jenis_kelamin))
+            nik_baru = e1.text_input("NIK", nik, max_chars=16).strip()
             alamat = e2.text_input("Alamat keluarga", r.alamat, help="Berlaku untuk seluruh anggota KK.")
             with st.container(key="edit_actions", horizontal=True, gap="small"):
                 coba = st.form_submit_button("Simulasi")
                 simpan = st.form_submit_button("Ubah data penduduk", type="primary")
                 hapus = st.form_submit_button("Hapus")
         nilai = {"nama": nama.strip(), "status_perkawinan": status, "pendidikan": pend,
-                 "pekerjaan": pek, "penghasilan_bulanan": int(gaji), "alamat": alamat}
+                 "pekerjaan": pek, "penghasilan_bulanan": int(gaji), "alamat": alamat.strip(),
+                 "hubungan_keluarga": hubungan, "tanggal_lahir": datetime.combine(lahir, datetime.min.time()),
+                 "jenis_kelamin": jk}
         if coba:
             simulasi_isian(col, {**r.to_dict(), **nilai}, ganti=True)
         if simpan:
-            if not nilai["nama"]:
-                st.error("Nama wajib diisi.")
-            else:
+            if not nilai["nama"] or not nilai["alamat"]:
+                return st.error("Nama dan alamat wajib diisi.")
+            if (nik_baru, lahir, jk) != (nik, r.tanggal_lahir.date(), r.jenis_kelamin):
+                masalah = validasi_nik(nik_baru, lahir, jk)
+                if masalah:
+                    return st.error(" · ".join(masalah))
+                nilai["nik"] = nik_baru
+            try:
                 db.update_by_nik(col, nik, nilai)
-                log_aksi("ubah_data", nik)
-                st.toast("Data berhasil diperbarui")
-                st.rerun()
+            except DuplicateKeyError:
+                return st.error("NIK sudah digunakan warga lain.")
+            log_aksi("ubah_data", nik)
+            if st.session_state.get("nik_tinjau") == nik:
+                st.session_state.nik_tinjau = nik_baru
+            st.toast("Data berhasil diperbarui")
+            st.rerun()
         if hapus:
             konfirmasi_hapus_penduduk(col, nik, r.nama)
 
 
+def detail_keluarga(col):
+    no_kk = st.text_input("Nomor kartu keluarga", max_chars=16).strip()
+    if not no_kk:
+        return
+    keluarga = db.find_kk_member(col, no_kk)
+    if not keluarga:
+        return st.info("KK belum terdaftar.")
+    anggota = db.load_df(col, {"no_kk": no_kk})
+    st.subheader("Anggota keluarga")
+    if anggota.empty:
+        st.info("Belum ada anggota yang tercatat.")
+    else:
+        st.dataframe(anggota[["nama", "nik", "hubungan_keluarga", "umur", "jenis_kelamin"]],
+                     hide_index=True, width="stretch")
+    st.subheader("Alamat dan kondisi rumah")
+    kecamatan = list(WILAYAH)
+    kec = st.selectbox("Kecamatan", kecamatan, index=kecamatan.index(keluarga["kecamatan"]))
+    kelurahan = WILAYAH[kec]["kelurahan"]
+    with st.form(f"ubah_kk_{no_kk}"):
+        kiri, kanan = st.columns(2)
+        kel = kiri.selectbox("Kelurahan", kelurahan, index=kelurahan.index(keluarga["kelurahan"])
+                             if keluarga["kelurahan"] in kelurahan else 0)
+        alamat = kanan.text_input("Alamat keluarga", keluarga["alamat"]).strip()
+        rt = kiri.number_input("RT", min_value=1, value=int(keluarga["rt"]))
+        rw = kanan.number_input("RW", min_value=1, value=int(keluarga["rw"]))
+        status = kiri.selectbox("Status rumah", STATUS_RUMAH, index=STATUS_RUMAH.index(keluarga["status_rumah"]))
+        listrik = kanan.selectbox("Daya listrik (VA)", DAYA_LISTRIK, index=DAYA_LISTRIK.index(keluarga["daya_listrik"]))
+        air = kiri.selectbox("Sumber air minum", SUMBER_AIR, index=SUMBER_AIR.index(keluarga["sumber_air"]))
+        luas = kanan.number_input("Luas rumah (m²)", min_value=1, value=int(keluarga["luas_rumah_m2"]))
+        st.caption(f"Perubahan ini berlaku untuk {len(anggota)} anggota KK.")
+        simpan = st.form_submit_button("Simpan data keluarga", type="primary")
+    if simpan:
+        if not alamat:
+            return st.error("Alamat wajib diisi.")
+        nilai = {"alamat": alamat, "rt": rt, "rw": rw, "kecamatan": kec, "kelurahan": kel,
+                 "status_rumah": status, "daya_listrik": listrik, "sumber_air": air, "luas_rumah_m2": luas}
+        if db.ubah_keluarga(col, no_kk, nilai):
+            log_aksi("ubah_keluarga", no_kk)
+            st.success("Data keluarga diperbarui.")
+
+
 @st.dialog("Hapus catatan penduduk")
 def konfirmasi_hapus_penduduk(col, nik, nama):
+    if not admin_aktif():
+        st.stop()
     st.text(f"Yakin ingin menghapus catatan {nama}?")
     st.caption("Catatan yang dihapus tidak bisa dikembalikan dari aplikasi.")
     with st.container(horizontal=True, gap="small"):
@@ -293,17 +423,35 @@ def halaman_input(col):
     if ada:
         kec = ada["kecamatan"]
         st.text(f"KK terdaftar · {ada['alamat']}, {ada['kelurahan']}, {kec}")
+        st.caption(f"{col.count_documents({'no_kk': no_kk})} anggota tercatat")
     else:
         st.caption("KK baru. Lengkapi wilayah dan kondisi rumah tangga.")
         kec = st.selectbox("Kecamatan", list(WILAYAH))
-    with st.form(f"form_input_{no_kk}", clear_on_submit=False):
+    urutan_form = st.session_state.get("urutan_form_penduduk", 0)
+    hasil_simpan = st.session_state.get("hasil_simpan_penduduk")
+    if hasil_simpan and hasil_simpan["no_kk"] == no_kk:
+        st.success(f"Data {hasil_simpan['nama']} tersimpan.")
+        if hasil_simpan["peringatan"]:
+            st.warning(hasil_simpan["peringatan"])
+        kiri, kanan = st.columns(2)
+        kiri.button("Tambah anggota KK ini", on_click=st.session_state.update,
+                    args=({"urutan_form_penduduk": urutan_form + 1, "hasil_simpan_penduduk": None},))
+        if kanan.button("Lihat catatan warga"):
+            role = st.session_state.user["role"]
+            st.session_state.cari_register = hasil_simpan["nik" if role == "admin" else "nama"]
+            st.session_state.update(penduduk_kecamatan=[], penduduk_jk=[], penduduk_umur=[])
+            pindah("Penduduk")
+            st.rerun()
+        return
+    with st.form(f"form_input_{no_kk}_{urutan_form}", clear_on_submit=False):
         st.subheader("Identitas penduduk")
         nama = st.text_input("Nama lengkap")
         jk = st.selectbox("Jenis kelamin", JK)
         kiri, kanan = st.columns(2)
-        tempat = kiri.text_input("Tempat lahir", "Bandung")
-        tgl = kanan.date_input("Tanggal lahir", date(1995, 1, 1), min_value=date(1900, 1, 1), max_value=date.today())
-        nik = st.text_input("NIK (16 digit, opsional)", help="Dibuat otomatis jika kosong.")
+        tempat = kiri.text_input("Tempat lahir")
+        tgl = kanan.date_input("Tanggal lahir", None, min_value=date(1900, 1, 1), max_value=date.today())
+        nik = st.text_input("NIK (16 digit, opsional)" if db.MODE_DEMO else "NIK (16 digit)",
+                            help="Dibuat otomatis jika kosong dalam mode demo.")
         kiri, kanan = st.columns(2)
         hub = kiri.selectbox("Hubungan dalam keluarga", HUBUNGAN)
         status = kanan.selectbox("Status perkawinan", STATUS_KAWIN)
@@ -318,7 +466,7 @@ def halaman_input(col):
             d1, d2 = st.columns(2)
             d3, d4 = st.columns(2)
             kel = d1.selectbox("Kelurahan", WILAYAH[kec]["kelurahan"])
-            alamat = d2.text_input("Alamat", "Jl. Contoh No. 1")
+            alamat = d2.text_input("Alamat", placeholder="Jl. Contoh No. 1")
             rt = d3.number_input("RT", 1, 50, 1)
             rw = d4.number_input("RW", 1, 50, 1)
             e1, e2 = st.columns(2)
@@ -327,29 +475,35 @@ def halaman_input(col):
             daya = e2.selectbox("Daya listrik (VA)", DAYA_LISTRIK, 1)
             air = e3.selectbox("Sumber air minum", SUMBER_AIR, 3)
             luas = e4.number_input("Luas rumah (m²)", 6, 500, 36)
+        konfirmasi = st.checkbox("Lanjutkan jika hanya ada peringatan pemeriksaan")
         with st.container(key="input_actions", horizontal=True, gap="small"):
             coba = st.form_submit_button("Simulasi")
             kirim = st.form_submit_button("Simpan penduduk", type="primary")
 
     if not (kirim or coba):
         return
-    if not (no_kk.isdigit() and len(no_kk) == 16):
-        return st.error("No. KK harus 16 digit angka.")
+    if tgl is None:
+        return st.error("Tanggal lahir wajib diisi.")
+    if not ada and not alamat.strip():
+        return st.error("Alamat KK baru wajib diisi.")
     if ada:
         rumah = {k: ada[k] for k in db.KOLOM_KK}
     else:
-        rumah = {"alamat": alamat, "rt": int(rt), "rw": int(rw), "kelurahan": kel, "kecamatan": kec,
+        rumah = {"alamat": alamat.strip(), "rt": int(rt), "rw": int(rw), "kelurahan": kel, "kecamatan": kec,
                  "kota": KOTA, "provinsi": PROVINSI, "status_rumah": s_rumah, "daya_listrik": int(daya),
                  "sumber_air": air, "luas_rumah_m2": int(luas)}
-    doc = {"nik": nik, "no_kk": no_kk, "nama": nama.strip(), "jenis_kelamin": jk, "tempat_lahir": tempat,
+    nik = nik.strip()
+    doc = {"nik": nik, "no_kk": no_kk, "nama": nama.strip(), "jenis_kelamin": jk, "tempat_lahir": tempat.strip(),
            "tanggal_lahir": datetime.combine(tgl, datetime.min.time()), "agama": agama,
            "status_perkawinan": status, "hubungan_keluarga": hub, "pendidikan": pend, "pekerjaan": pek,
            "penghasilan_bulanan": int(gaji), "disabilitas": "Tidak", **rumah,
            "tanggal_sensus": datetime.combine(date.today(), datetime.min.time())}
     if coba:
         return simulasi_isian(col, doc)
-    if not nama.strip():
-        return st.error("Nama wajib diisi.")
+    if not doc["nama"] or not doc["tempat_lahir"]:
+        return st.error("Nama dan tempat lahir wajib diisi.")
+    if not nik and not db.MODE_DEMO:
+        return st.error("NIK wajib diisi.")
     if not nik:
         while True:
             nik = buat_nik(WILAYAH[kec]["kode"], tgl, jk, random.randint(1, 9999))
@@ -362,17 +516,23 @@ def halaman_input(col):
         return st.error("NIK tidak valid: " + "; ".join(masalah_nik))
 
     doc["nik"] = nik
-    db.insert_one(col, doc)
+    sekitar = db.load_df(col, {"$or": [{"no_kk": no_kk}, {"nama": doc["nama"], "tanggal_lahir": doc["tanggal_lahir"]}]})
+    calon = pd.DataFrame([{**doc, "umur": hitung_umur(tgl)}])
+    hasil = ai.deteksi_anomali(pd.concat([sekitar, calon], ignore_index=True), pakai_ml=False)
+    peringatan = hasil.iloc[-1].masalah
+    if peringatan and not konfirmasi:
+        return st.warning(peringatan + " Periksa isian atau centang konfirmasi untuk melanjutkan.")
+    try:
+        lengkap = db.insert_one(col, doc)
+    except DuplicateKeyError:
+        return st.error("NIK sudah terdaftar. Periksa catatan sebelum mencoba lagi.")
+    except PyMongoError:
+        return st.error("Penyimpanan belum dapat dikonfirmasi. Cari nama warga di register sebelum mengulang.")
+    if not lengkap:
+        peringatan = "Data warga tersimpan. Atribut KK masih terbaca dari catatan warga."
+    st.session_state.hasil_simpan_penduduk = {"no_kk": no_kk, "nama": doc["nama"], "nik": nik, "peringatan": peringatan}
     log_aksi("tambah_data", nik)
-    st.success(f"Data {nama} tersimpan dengan NIK {nik}")
-
-    # AI: cek validasi data langsung setelah input
-    hasil = ai.deteksi_anomali(db.load_df(col, {"$or": [{"no_kk": no_kk}, {"nama": doc["nama"], "tanggal_lahir": doc["tanggal_lahir"]}]}), pakai_ml=False)
-    baris = hasil[hasil.nik == nik].iloc[0]
-    if baris.masalah:
-        st.warning("AI menemukan kejanggalan pada data ini: " + baris.masalah)
-    else:
-        st.info("Pemeriksaan otomatis: tidak ditemukan kejanggalan.")
+    st.rerun()
 
 
 # ============================================================== ANALISIS AI
@@ -404,8 +564,14 @@ def ringkasan_ai(df, role):
     kiri, kanan = st.columns(2, gap="large")
     with kiri:
         st.subheader("Peta kelompok")
-        st.caption("Satu titik mewakili satu KK. Titik yang berdekatan memiliki profil serupa.")
-        fig = px.scatter(hh, x="pc1", y="pc2", color="kelompok", category_orders={"kelompok": urutan},
+        if len(hh) > 1500:
+            titik = pd.concat([g.sample(n=min(len(g), 500), random_state=42)
+                               for _, g in hh.groupby("kelompok", sort=False)])
+            st.caption(f"Peta menampilkan {len(titik):,} dari {len(hh):,} KK, hingga 500 per kelompok.")
+        else:
+            titik = hh
+            st.caption("Satu titik mewakili satu KK. Titik yang berdekatan memiliki profil serupa.")
+        fig = px.scatter(titik, x="pc1", y="pc2", color="kelompok", category_orders={"kelompok": urutan},
                          color_discrete_map=WARNA_KEL,
                          hover_data=["kecamatan", "jumlah_art"])
         fig.update_traces(marker=dict(size=9, opacity=0.8, line=dict(width=1, color="white")))
@@ -433,22 +599,38 @@ def ringkasan_ai(df, role):
                  f"Untuk kelompok {urutan[0]}, jumlah tertinggi tercatat di {wilayah} "
                  f"({rentan_wilayah.max()} KK per kecamatan).")
         st.caption("Label bersifat relatif terhadap data sensus ini. Urutannya mengikuti rata-rata pendapatan per kapita tiap kelompok.")
+        banding = hh.groupby("kelompok").agg(
+            **{"Jumlah KK": ("no_kk", "size"),
+               "Rata-rata pendapatan per kapita (Rp)": ("pendapatan_per_kapita", "mean"),
+               "Rata-rata tanggungan per 100 usia produktif": ("rasio_ketergantungan", "mean")}
+        ).reindex(urutan)
+        banding.iloc[:, 2] *= 100
+        st.dataframe(banding.round(1), width="stretch")
     if role != "admin":
         return
-    with st.expander("Rincian kelompok dan daftar KK"):
+    detail = st.expander("Rincian kelompok dan daftar KK", key="rincian_kelompok", on_change="rerun")
+    if not detail.open:
+        return
+    with detail:
         ring = hh.groupby("kelompok")[ai.FITUR].mean().reindex(urutan).round(2)
         ring.insert(0, "jumlah_kk", jumlah)
         st.dataframe(ring, width="stretch")
         st.caption(f"Skor silhouette: {model['silhouette']:.3f}")
+        if model["jumlah_silhouette"] < len(hh):
+            st.caption(f"Skor dihitung dari sampel {model['jumlah_silhouette']:,} KK.")
         for kelompok, tab in zip(urutan, st.tabs(urutan)):
             with tab:
                 daftar = hh[hh.kelompok == kelompok].sort_values("pendapatan_per_kapita")
                 st.write(f"**Daftar KK kelompok {kelompok}** · {len(daftar)} KK")
-                st.dataframe(daftar[["no_kk", "kecamatan", "kelurahan", "jumlah_art", "pendapatan_per_kapita",
-                                    "rasio_ketergantungan", "status_rumah"]], hide_index=True, width="stretch")
                 slug = kelompok.lower().replace(" ", "_")
-                st.download_button(f"Unduh daftar {kelompok} (CSV)", daftar.to_csv(index=False).encode("utf-8"),
-                                   f"kk_{slug}.csv", key=f"unduh_kk_{slug}")
+                batas_halaman = (len(daftar) + 49) // 50
+                halaman = st.number_input("Halaman", 1, batas_halaman, key=f"halaman_ai_{slug}_{batas_halaman}") if batas_halaman > 1 else 1
+                tampil = daftar.iloc[(halaman - 1) * 50:halaman * 50]
+                st.dataframe(tampil[["no_kk", "kecamatan", "kelurahan", "jumlah_art", "pendapatan_per_kapita",
+                                     "rasio_ketergantungan", "status_rumah"]], hide_index=True, width="stretch")
+                st.download_button(f"Unduh daftar {kelompok} (CSV)",
+                                   ekspor_admin(lambda data=daftar: data, "ekspor_kelompok"),
+                                   f"kk_{slug}.csv", "text/csv", key=f"unduh_kk_{slug}")
 
 
 
@@ -473,12 +655,69 @@ def simulasi_isian(col, doc, ganti=False):
 
 
 # ============================================================== VALIDASI DATA
+STATUS_TINJAUAN = ["Perlu diperiksa", "Dikonfirmasi benar", "Diperbaiki"]
+
+
+def sidik_temuan(baris):
+    bidang = ("nik", "no_kk", "nama", "tanggal_lahir", "jenis_kelamin", "hubungan_keluarga",
+              "status_perkawinan", "pendidikan", "pekerjaan", "penghasilan_bulanan", "jumlah_art",
+              "masalah", "outlier_ml")
+    return sha256(repr(tuple(str(baris[k]) for k in bidang)).encode()).hexdigest()
+
+
+def tinjau_temuan(col, nik):
+    data = db.load_df(col)
+    if data.empty or nik not in data.nik.values:
+        return
+    hasil = ai.deteksi_anomali(data)
+    baris = hasil[hasil.nik == nik].iloc[0]
+    riwayat = col.database["tinjauan_temuan"]
+    versi = sidik_temuan(baris)
+    lama = riwayat.find_one({"_id": nik})
+    aktif = lama if lama and lama["versi"] == versi else None
+    st.subheader("Tindak lanjut pemeriksaan")
+    st.text(baris.masalah or baris.status_validasi)
+    if lama:
+        st.caption(f"Tinjauan terakhir: {lama['status']} oleh {lama['pemeriksa']} pada {lama['waktu']:%d-%m-%Y %H:%M}")
+        st.text(lama["catatan"])
+        if not aktif:
+            st.info("Data atau hasil pemeriksaan telah berubah sejak tinjauan terakhir.")
+    with st.form(f"tinjauan_{nik}_{versi}"):
+        status = st.selectbox("Status tindak lanjut", STATUS_TINJAUAN,
+                              index=STATUS_TINJAUAN.index(aktif["status"]) if aktif else 0)
+        catatan = st.text_area("Catatan pemeriksa", aktif["catatan"] if aktif else "", max_chars=1000).strip()
+        simpan = st.form_submit_button("Simpan tinjauan")
+    if simpan:
+        if status == "Diperbaiki" and baris.status_validasi != "Normal":
+            return st.error("Temuan masih muncul. Perbarui catatan warga atau pilih status lain.")
+        if status != "Perlu diperiksa" and not catatan:
+            return st.error("Isi catatan untuk menjelaskan keputusan pemeriksaan.")
+        riwayat.update_one({"_id": nik}, {"$set": {
+            "versi": versi, "status": status, "catatan": catatan,
+            "pemeriksa": st.session_state.user["username"], "waktu": datetime.now(),
+        }}, upsert=True)
+        log_aksi("tinjau_data", f"{nik} · {status}")
+        st.success("Tinjauan tersimpan.")
+
+
 def halaman_validasi(col, df):
     page_head("Pemeriksaan data",
               "Gabungan aturan logika (mis. anak <17 th berstatus kawin, NIK tidak cocok tanggal lahir, data ganda) "
               "dan Isolation Forest untuk mendeteksi outlier statistik.")
     hasil = ai.deteksi_anomali(df)
-    bermasalah = hasil[hasil.status_validasi != "Normal"].sort_values("jumlah_masalah", ascending=False)
+    bermasalah = hasil[hasil.status_validasi != "Normal"].sort_values("jumlah_masalah", ascending=False).copy()
+    st.caption("Isolation Forest aktif untuk data dengan minimal 50 warga."
+               if len(hasil) >= 50 else "Pemeriksaan aturan aktif. Isolation Forest memerlukan minimal 50 warga.")
+    tersimpan = {d["_id"]: d for d in col.database["tinjauan_temuan"].find()}
+    riwayat = [{k: d[k] for k in ("status", "catatan", "pemeriksa", "waktu")} | {"NIK": nik}
+               for nik, d in tersimpan.items()]
+    if riwayat:
+        with st.expander("Riwayat tinjauan terakhir per warga"):
+            st.dataframe(riwayat, hide_index=True, width="stretch")
+            aktif = sorted(set(tersimpan).intersection(hasil.nik))
+            if aktif:
+                nik = st.selectbox("Buka kembali tinjauan warga", aktif)
+                st.button("Buka tinjauan", on_click=pindah, args=("Tinjau penduduk", nik))
     with st.container(key="kpi"):
         c1, c2, c3 = st.columns(3)
         c1.metric("Total data diperiksa", len(hasil))
@@ -486,6 +725,11 @@ def halaman_validasi(col, df):
         c3.metric("Pola tidak biasa", int((hasil.status_validasi == "Outlier statistik").sum()))
     if bermasalah.empty:
         return st.success("Pemeriksaan selesai tanpa temuan.")
+    def status_tinjauan(baris):
+        d = tersimpan.get(baris.nik)
+        return d["status"] if d and d["versi"] == sidik_temuan(baris) else STATUS_TINJAUAN[0]
+
+    bermasalah["tindak_lanjut"] = bermasalah.apply(status_tinjauan, axis=1)
 
     kategori = {"Semua": "Semua", "Pelanggaran aturan": "Pelanggaran aturan",
                 "Outlier statistik": "Pola tidak biasa"}
@@ -514,6 +758,9 @@ def halaman_validasi(col, df):
         kata = nama.strip()
         bermasalah = bermasalah[bermasalah.nama.str.contains(kata, case=False, regex=False)
                                 | bermasalah.nik.str.contains(kata, regex=False)]
+    tindak_lanjut = st.selectbox("Status tindak lanjut", ["Semua status", *STATUS_TINJAUAN])
+    if tindak_lanjut != "Semua status":
+        bermasalah = bermasalah[bermasalah.tindak_lanjut == tindak_lanjut]
     if bermasalah.empty:
         return st.info("Tidak ada temuan yang cocok dengan filter.")
 
@@ -531,7 +778,7 @@ def halaman_validasi(col, df):
             pilihan = daftar.set_index("nik")
             target = st.selectbox(
                 "Pilih warga", pilihan.index, key=f"warga_temuan_{nomor}",
-                format_func=lambda nik: f"{pilihan.at[nik, 'nama']} · {pilihan.at[nik, 'kecamatan']} · NIK …{nik[-4:]}",
+                format_func=lambda nik, data=pilihan: f"{data.at[nik, 'nama']} · {data.at[nik, 'tindak_lanjut']} · NIK …{nik[-4:]}",
             )
             st.button("Tinjau", key=f"tinjau_kelompok_{nomor}", on_click=pindah,
                       args=("Tinjau penduduk", target))
@@ -543,8 +790,9 @@ def halaman_validasi(col, df):
             st.caption(f"Halaman {halaman} dari {batas}")
             st.button("Berikutnya", disabled=halaman == batas, on_click=st.session_state.update,
                       args=({"halaman_temuan": halaman + 1},))
-    st.download_button("Unduh laporan (CSV)", bermasalah.drop(columns=["kelompok_umur"]).to_csv(index=False)
-                       .encode("utf-8"), "laporan_validasi.csv")
+    bidang = ["nik", "kecamatan", "kelurahan", "masalah", "status_validasi", "tindak_lanjut"]
+    st.download_button("Unduh laporan (CSV)", ekspor_admin(lambda: bermasalah[bidang], "ekspor_temuan"),
+                       "laporan_validasi.csv", mime="text/csv")
 
 
 # ============================================================== MANAJEMEN PENGGUNA (ADMIN)
@@ -567,7 +815,7 @@ def ganti_kata_sandi(ucol, user):
     if simpan:
         if baru != ulang:
             return st.error("Konfirmasi kata sandi tidak sama.")
-        ok, pesan = auth.ganti_password(ucol, user["username"], lama, baru)
+        ok, pesan = auth.ganti_password(ucol, user["username"], lama, baru, minimum=MINIMUM_PASSWORD)
         if ok:
             log_aksi("ganti_password")
             st.success("Kata sandi berhasil diganti.")
@@ -577,17 +825,22 @@ def ganti_kata_sandi(ucol, user):
 
 @st.dialog("Ganti data dengan data fiktif")
 def konfirmasi_data_fiktif(col, jumlah):
-    st.warning("Semua catatan penduduk dan keluarga saat ini akan diganti dengan data fiktif.")
+    if not db.MODE_DEMO or not admin_aktif():
+        st.stop()
+    st.warning(f"Semua catatan penduduk dan keluarga saat ini akan diganti. Target: {jumlah:,} penduduk fiktif.")
     with st.container(horizontal=True, gap="small"):
         batal = st.button("Batal", key="batal_reset_data")
         konfirmasi = st.button("Ya, ganti data", type="primary")
     if batal:
         st.rerun()
     if konfirmasi:
-        data = generate_penduduk(jumlah)
-        db.reset_penduduk(col)
-        db.insert_many(col, data)
-        log_aksi("reset_data", f"{len(data)} penduduk fiktif")
+        try:
+            with st.spinner("Membuat data fiktif dan menyimpan cadangan..."):
+                data = generate_penduduk(jumlah)
+                cadangan = db.ganti_data_demo(col, data)
+        except (PyMongoError, ValueError):
+            return st.error("Penggantian gagal. Periksa database dan cadangan sebelum mencoba lagi.")
+        log_aksi("reset_data", f"{len(data)} penduduk fiktif · cadangan {cadangan}")
         st.toast(f"{len(data)} catatan fiktif dimasukkan.")
         st.rerun()
 
@@ -597,16 +850,18 @@ def halaman_pengaturan(col, ucol, me):
     if me["role"] != "admin":
         ganti_kata_sandi(ucol, me)
         return
-    akun, t1, t2, t3, fiktif = st.tabs(
-        ["Akun saya", "Pengguna", "Tambah akun", "Log aktivitas", "Data fiktif"]
-    )
+    tab = ["Akun saya", "Pengguna", "Tambah akun", "Log aktivitas"]
+    if db.MODE_DEMO:
+        tab.append("Data fiktif")
+    akun, t1, t2, t3, *demo = st.tabs(tab)
     with akun:
         ganti_kata_sandi(ucol, me)
-    with fiktif:
-        st.metric("Catatan penduduk saat ini", col.count_documents({}))
-        jumlah = st.number_input("Target jumlah penduduk fiktif", 500, 1000, 800, 50)
-        if st.button("Ganti data dengan data fiktif"):
-            konfirmasi_data_fiktif(col, int(jumlah))
+    if demo:
+        with demo[0]:
+            st.metric("Catatan penduduk saat ini", col.count_documents({}))
+            jumlah = st.number_input("Target jumlah penduduk fiktif", min_value=500, value=800, step=50)
+            if st.button("Ganti data dengan data fiktif"):
+                konfirmasi_data_fiktif(col, int(jumlah))
     with t1:
         dfu = auth.list_pengguna(ucol)
         st.dataframe(dfu, hide_index=True, width="stretch")
@@ -628,7 +883,7 @@ def halaman_pengaturan(col, ucol, me):
             st.markdown("**Reset kata sandi**")
             pw = st.text_input("Kata sandi baru", type="password", key=f"pw_{target}")
             if st.button("Reset kata sandi"):
-                ok, msg = auth.reset_password(ucol, target, pw)
+                ok, msg = auth.reset_password(ucol, target, pw, minimum=MINIMUM_PASSWORD)
                 if ok:
                     log_aksi("reset_password", target)
                 _hasil(ok, msg)
@@ -648,7 +903,7 @@ def halaman_pengaturan(col, ucol, me):
             pw = a.text_input("Kata sandi", type="password")
             role = b.selectbox("Hak akses", auth.ROLES, 1)
             if st.form_submit_button("Tambah pengguna"):
-                ok, msg = auth.buat_pengguna(ucol, uname, pw, role, nama)
+                ok, msg = auth.buat_pengguna(ucol, uname, pw, role, nama, minimum=MINIMUM_PASSWORD)
                 if ok:
                     log_aksi("tambah_pengguna", f"{uname.strip().lower()} ({role})")
                     st.success(msg)
@@ -677,23 +932,21 @@ def halaman_login(ucol):
         st.markdown(BRAND, unsafe_allow_html=True)
         st.title("Masuk ke DataSensus", anchor=False)
         st.caption("Gunakan akun petugas atau admin.")
-        gagal = st.session_state.get("gagal_login", 0)
-        if gagal >= MAX_GAGAL:
-            return st.error("Terlalu banyak percobaan gagal. Muat ulang halaman untuk mencoba lagi.")
         with st.form("form_login", border=False):
             u = st.text_input("Nama pengguna")
             p = st.text_input("Kata sandi", type="password")
             masuk = st.form_submit_button("Masuk", width="stretch")
         if masuk:
+            if not auth.izin_percobaan_login(ucol, u, st.context.ip_address or "", MAX_GAGAL):
+                return st.error("Terlalu banyak percobaan. Coba lagi dalam beberapa menit.")
             user = auth.autentikasi(ucol, u, p)
-            if user:
+            if user and (db.MODE_DEMO or p != auth.PASSWORD_DEFAULT.get(user["username"])):
                 st.session_state.user = user
-                st.session_state.gagal_login = 0
-                st.session_state.pop("menu_nav", None)
+                for k in ("menu_nav", "hasil_simpan_penduduk", "nik_tinjau", "cari_register"):
+                    st.session_state.pop(k, None)
                 log_aksi("login")
                 st.rerun()
-            st.session_state.gagal_login = gagal + 1
-            st.error(f"Username atau password salah (percobaan {gagal + 1}/{MAX_GAGAL}).")
+            st.error("Nama pengguna atau kata sandi salah.")
 
 
 # ============================================================== NAVBAR & MAIN
@@ -743,15 +996,20 @@ def navbar(user, role):
 def main():
     try:
         col, ucol = get_col(), get_users_col()
-    except Exception as e:
-        st.error("Tidak dapat terhubung ke MongoDB. Pastikan MongoDB berjalan dan MONGO_URI benar.")
-        st.code(str(e))
+    except ValueError as e:
+        st.error(str(e))
+        st.stop()
+    except PyMongoError:
+        st.error("Koneksi MongoDB gagal. Hubungi pengelola aplikasi.")
         st.stop()
 
-    user = st.session_state.get("user")
+    sesi = st.session_state.get("user")
+    user = auth.pengguna_aktif(ucol, sesi["username"]) if sesi else None
     if not user:
+        st.session_state.pop("user", None)
         halaman_login(ucol)
         st.stop()
+    st.session_state.user = user
     role = user["role"]
 
     menu = navbar(user, role)
@@ -759,10 +1017,12 @@ def main():
         page_head("Kelola data")
         mode = "Tambah penduduk"
         if role == "admin":
-            mode = st.pills("Tugas", ["Tambah penduduk", "Cari catatan"], default=mode,
+            mode = st.pills("Tugas", ["Tambah penduduk", "Cari catatan", "Detail KK"], default=mode,
                             key="mode_kelola") or mode
         if mode == "Tambah penduduk":
             halaman_input(col)
+        elif mode == "Detail KK":
+            detail_keluarga(col)
         else:
             daftar = db.load_df(col)
             cari = st.text_input("Cari catatan", placeholder="Nama atau NIK").strip()
@@ -780,21 +1040,21 @@ def main():
             st.info("Catatan sudah dihapus.")
         else:
             edit_penduduk(col, warga)
+            tinjau_temuan(col, st.session_state.nik_tinjau)
     elif menu not in MENU[role]:
         pindah(MENU[role][0])
         st.rerun()
+    elif menu == "Penduduk":
+        halaman_data(col, role)
     else:
-        df = db.load_df(col)
-        if menu == "Penduduk":
-            halaman_data(df, role)
-        elif df.empty:
+        df = db.load_df(col, fields=KOLOM_RINGKASAN if menu == "Ringkasan" else None)
+        if df.empty:
             page_head(menu)
             st.info("Belum ada data untuk ditampilkan.")
             st.button("Tambah penduduk", on_click=pindah, args=("Kelola data",))
         else:
             if menu == "Ringkasan":
-                halaman_dashboard(col, df)
-                ringkasan_ai(df, role)
+                ringkasan_ai(halaman_dashboard(df), role)
             else:
                 halaman_validasi(col, df)
 

@@ -3,9 +3,11 @@ import hashlib
 import hmac
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 ITERASI = 200_000
 ROLES = ["admin", "user"]
@@ -21,24 +23,59 @@ def _cocok(password, salt_hex, hash_hex):
     return hmac.compare_digest(_hash(password, bytes.fromhex(salt_hex)), hash_hex)
 
 
-def _validasi_password(password):
-    return None if len(password) >= 6 else "Password minimal 6 karakter"
+def _validasi_password(password, minimum):
+    return None if len(password) >= minimum else f"Kata sandi minimal {minimum} karakter"
 
 
 # ------------------------------------------------------------ pengguna
-def setup(ucol):
+def setup(ucol, *, demo=False):
     """Index unik username + buat akun awal jika koleksi masih kosong."""
     ucol.create_index("username", unique=True)
-    if ucol.count_documents({}) == 0:
+    if ucol.count_documents({}, limit=1):
+        return
+    if demo:
         buat_pengguna(ucol, "admin", PASSWORD_DEFAULT["admin"], "admin", "Administrator")
         buat_pengguna(ucol, "user", PASSWORD_DEFAULT["user"], "user", "Petugas Sensus")
+        return
+    password = os.getenv("SENSUS_ADMIN_PASSWORD", "")
+    if len(password) < 12 or password in PASSWORD_DEFAULT.values():
+        raise ValueError("Untuk database baru, set SENSUS_ADMIN_PASSWORD dengan minimal 12 karakter.")
+    buat_pengguna(ucol, "admin", password, "admin", "Administrator")
 
 
-def buat_pengguna(ucol, username, password, role, nama):
+def pengguna_aktif(ucol, username):
+    return ucol.find_one({"username": username}, {"_id": 0, "username": 1, "nama": 1, "role": 1})
+
+
+def izin_percobaan_login(ucol, username, alamat="", maksimum=5):
+    """Batasi percobaan lintas sesi dalam jendela 10 menit."""
+    col = ucol.database["percobaan_login"]
+    col.create_index("kedaluwarsa", expireAfterSeconds=0)
+    kini = datetime.now(timezone.utc)
+    jendela = int(kini.timestamp()) // 600
+    batas = datetime.fromtimestamp((jendela + 1) * 600, timezone.utc) + timedelta(minutes=10)
+    akun = username.strip().lower()[:64]
+    kunci_batas = [("akun", akun, maksimum)]
+    if alamat:
+        kunci_batas.insert(0, ("jaringan", alamat, maksimum * 6))
+    for jenis, nilai, limit in kunci_batas:
+        kunci = f"{jendela}:{jenis}:{nilai}"
+        query = {"_id": kunci}
+        perubahan = {"$inc": {"jumlah": 1}, "$setOnInsert": {"kedaluwarsa": batas}}
+        try:
+            d = col.find_one_and_update(query, perubahan, upsert=True, return_document=ReturnDocument.AFTER)
+        except DuplicateKeyError:
+            d = col.find_one_and_update(query, perubahan, return_document=ReturnDocument.AFTER)
+        if d["jumlah"] > limit:
+            return False
+    return True
+
+
+def buat_pengguna(ucol, username, password, role, nama, *, minimum=6):
     username = username.strip().lower()
     if not re.fullmatch(r"[a-z0-9_]{3,20}", username):
         return False, "Username 3-20 karakter: huruf kecil, angka, atau underscore"
-    if err := _validasi_password(password):
+    if err := _validasi_password(password, minimum):
         return False, err
     if role not in ROLES:
         return False, "Role tidak valid"
@@ -47,8 +84,11 @@ def buat_pengguna(ucol, username, password, role, nama):
     if ucol.count_documents({"username": username}, limit=1):
         return False, "Username sudah dipakai"
     salt = os.urandom(16)
-    ucol.insert_one({"username": username, "nama": nama.strip(), "role": role, "salt": salt.hex(),
-                     "password_hash": _hash(password, salt), "dibuat": datetime.now()})
+    try:
+        ucol.insert_one({"username": username, "nama": nama.strip(), "role": role, "salt": salt.hex(),
+                         "password_hash": _hash(password, salt), "dibuat": datetime.now()})
+    except DuplicateKeyError:
+        return False, "Username sudah dipakai"
     return True, f"Pengguna '{username}' berhasil dibuat"
 
 
@@ -68,20 +108,20 @@ def pakai_password_default(ucol, username):
     return bool(u and d and _cocok(d, u["salt"], u["password_hash"]))
 
 
-def ganti_password(ucol, username, lama, baru):
+def ganti_password(ucol, username, lama, baru, *, minimum=6):
     u = ucol.find_one({"username": username})
     if not u or not _cocok(lama, u["salt"], u["password_hash"]):
         return False, "Password lama salah"
-    if err := _validasi_password(baru):
-        return False, err
-    return reset_password(ucol, username, baru)
+    return reset_password(ucol, username, baru, minimum=minimum)
 
 
-def reset_password(ucol, username, baru):
-    if err := _validasi_password(baru):
+def reset_password(ucol, username, baru, *, minimum=6):
+    if err := _validasi_password(baru, minimum):
         return False, err
     salt = os.urandom(16)
-    ucol.update_one({"username": username}, {"$set": {"salt": salt.hex(), "password_hash": _hash(baru, salt)}})
+    hasil = ucol.update_one({"username": username}, {"$set": {"salt": salt.hex(), "password_hash": _hash(baru, salt)}})
+    if not hasil.matched_count:
+        return False, "Pengguna tidak ditemukan"
     return True, "Password berhasil diubah"
 
 

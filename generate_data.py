@@ -103,6 +103,16 @@ def _atribut_rumah(per_kapita, n_art):
     }
 
 
+def _nik_unik(awalan, urutan_awal, nik_set):
+    for pergeseran in range(9999):
+        urutan = (urutan_awal - 1 + pergeseran) % 9999 + 1
+        nik = f"{awalan}{urutan:04d}"
+        if nik not in nik_set:
+            nik_set.add(nik)
+            return nik
+    raise ValueError("Nomor urut NIK fiktif untuk wilayah dan tanggal lahir ini sudah habis.")
+
+
 def _buat_kk(idx, today, nik_set):
     kec = random.choice(list(WILAYAH))
     wil = WILAYAH[kec]
@@ -117,11 +127,8 @@ def _buat_kk(idx, today, nik_set):
     rows = []
     for hub, jk, umur, status in _anggota_keluarga():
         tgl = _tgl_lahir(umur, today)
-        while True:
-            nik = buat_nik(wil["kode"], tgl, jk, random.randint(1, 9999))
-            if nik not in nik_set:
-                nik_set.add(nik)
-                break
+        awalan = buat_nik(wil["kode"], tgl, jk, 1)[:-4]
+        nik = _nik_unik(awalan, random.randint(1, 9999), nik_set)
         pend = _pendidikan(umur)
         pek = _pekerjaan(umur, pend, jk, status == "Kawin")
         depan = fake.first_name_male() if jk == "Laki-laki" else fake.first_name_female()
@@ -157,11 +164,11 @@ def _suntik_anomali(rows, today, nik_set):
     dewasa = [r for r in rows if umur(r) >= 25]
     asli = rnd.choice(dewasa)
     dup = dict(asli)
-    dup["nik"] = asli["nik"][:-4] + "9999"
-    nik_set.add(dup["nik"])
+    dup["nik"] = _nik_unik(asli["nik"][:-4], 9999, nik_set)
     rows.append(dup)
     salah = rnd.choice(dewasa)
-    salah["nik"] = salah["nik"][:6] + "31" + salah["nik"][8:]
+    awalan_salah = salah["nik"][:6] + "00" + salah["nik"][8:12]
+    salah["nik"] = _nik_unik(awalan_salah, int(salah["nik"][-4:]), nik_set)
 
 
 def generate_penduduk(jumlah=800, seed=42):
@@ -183,9 +190,12 @@ if __name__ == "__main__":
     ap.add_argument("--reset", action="store_true", help="hapus data lama dulu")
     a = ap.parse_args()
     col = db.get_collection()
-    if a.reset:
-        db.reset_penduduk(col)
+    if not db.MODE_DEMO:
+        ap.error("Aktifkan SENSUS_DEMO=1 dan pilih database khusus demo.")
     db.setup_indexes(col)
     docs = generate_penduduk(a.jumlah)
-    db.insert_many(col, docs)
+    if a.reset:
+        print(f"Cadangan demo: {db.ganti_data_demo(col, docs)}")
+    else:
+        db.insert_many(col, docs)
     print(f"Berhasil memasukkan {len(docs)} penduduk fiktif ke MongoDB ({db.DB_NAME}.{db.COLLECTION})")
