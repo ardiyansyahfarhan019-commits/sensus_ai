@@ -1,0 +1,47 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1700" viewBox="0 0 1400 1700">
+<defs>
+ <style>
+  .title{font:700 32px Arial;fill:#153b31}.label{font:600 20px Arial;fill:#153b31}.small{font:16px Arial;fill:#38554b}.box{fill:#eef7f1;stroke:#166650;stroke-width:3}.decision{fill:#fff5df;stroke:#b7791f;stroke-width:3}.end{fill:#e6f0ff;stroke:#377aa4;stroke-width:3}.line{stroke:#527267;stroke-width:3;fill:none;marker-end:url(#arrow)}.yes{font:600 16px Arial;fill:#258653}.no{font:600 16px Arial;fill:#c26144}
+ </style>
+ <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L10,3 L0,6 Z" fill="#527267"/></marker>
+</defs>
+<rect width="1400" height="1700" fill="#f8faf7"/>
+<text x="700" y="55" text-anchor="middle" class="title">Flowchart Aplikasi SensusAI</text>
+<text x="700" y="85" text-anchor="middle" class="small">Alur login, navigasi, pengelolaan data, dan pemeriksaan kualitas data</text>
+
+<rect x="520" y="120" width="360" height="70" rx="14" class="end"/><text x="700" y="163" text-anchor="middle" class="label">Mulai aplikasi Streamlit</text>
+<path d="M700 190 V230" class="line"/>
+<rect x="470" y="230" width="460" height="70" rx="14" class="box"/><text x="700" y="273" text-anchor="middle" class="label">Inisialisasi MongoDB dan konfigurasi</text>
+<path d="M700 300 V340" class="line"/>
+<polygon points="700,340 860,410 700,480 540,410" class="decision"/><text x="700" y="405" text-anchor="middle" class="label">Koneksi berhasil?</text>
+<path d="M540 410 H300 V500" class="line"/><text x="390" y="400" class="no">Tidak</text>
+<rect x="130" y="500" width="340" height="70" rx="14" class="end"/><text x="300" y="543" text-anchor="middle" class="label">Tampilkan pesan koneksi gagal</text>
+<path d="M700 480 V530" class="line"/><text x="720" y="515" class="yes">Ya</text>
+<polygon points="700,530 860,600 700,670 540,600" class="decision"/><text x="700" y="595" text-anchor="middle" class="label">Sudah login?</text>
+<path d="M540 600 H300 V700" class="line"/><text x="390" y="590" class="no">Tidak</text>
+<rect x="130" y="700" width="340" height="70" rx="14" class="box"/><text x="300" y="743" text-anchor="middle" class="label">Halaman login</text>
+<path d="M300 770 V820" class="line"/>
+<polygon points="300,820 440,880 300,940 160,880" class="decision"/><text x="300" y="875" text-anchor="middle" class="label">Kredensial valid?</text>
+<path d="M160 880 H80 V700 H130" class="line"/><text x="90" y="865" class="no">Tidak</text>
+<path d="M440 880 H700 V940" class="line"/><text x="510" y="865" class="yes">Ya</text>
+<path d="M700 670 V730" class="line"/>
+<rect x="520" y="730" width="360" height="70" rx="14" class="box"/><text x="700" y="773" text-anchor="middle" class="label">Tentukan role pengguna</text>
+<path d="M700 800 V850" class="line"/>
+<rect x="80" y="980" width="250" height="105" rx="14" class="box"/><text x="205" y="1020" text-anchor="middle" class="label">Ringkasan</text><text x="205" y="1050" text-anchor="middle" class="small">KPI, grafik, filter, CSV</text>
+<rect x="390" y="980" width="250" height="105" rx="14" class="box"/><text x="515" y="1020" text-anchor="middle" class="label">Penduduk</text><text x="515" y="1050" text-anchor="middle" class="small">Cari, filter, register</text>
+<rect x="700" y="980" width="250" height="105" rx="14" class="box"/><text x="825" y="1020" text-anchor="middle" class="label">Kelola data</text><text x="825" y="1050" text-anchor="middle" class="small">Tambah, ubah, hapus</text>
+<rect x="1010" y="980" width="250" height="105" rx="14" class="box"/><text x="1135" y="1020" text-anchor="middle" class="label">Pemeriksaan data</text><text x="1135" y="1050" text-anchor="middle" class="small">Temuan, tindak lanjut</text>
+<path d="M700 850 V930 H205 V980 M700 930 H515 V980 M700 930 H825 V980 M700 930 H1135 V980" class="line"/>
+<path d="M205 1085 V1160" class="line"/><rect x="70" y="1160" width="270" height="90" rx="14" class="box"/><text x="205" y="1200" text-anchor="middle" class="label">Filter wilayah</text><text x="205" y="1228" text-anchor="middle" class="small">Lihat ringkasan dan grafik</text>
+<path d="M515 1085 V1160" class="line"/><rect x="380" y="1160" width="270" height="90" rx="14" class="box"/><text x="515" y="1200" text-anchor="middle" class="label">Tabel penduduk</text><text x="515" y="1228" text-anchor="middle" class="small">Detail dan ekspor</text>
+<path d="M825 1085 V1160" class="line"/><rect x="690" y="1160" width="270" height="90" rx="14" class="box"/><text x="825" y="1200" text-anchor="middle" class="label">Validasi form</text><text x="825" y="1228" text-anchor="middle" class="small">Simpan ke MongoDB</text>
+<path d="M1135 1085 V1160" class="line"/><rect x="1000" y="1160" width="270" height="90" rx="14" class="box"/><text x="1135" y="1200" text-anchor="middle" class="label">Aturan dan AI</text><text x="1135" y="1228" text-anchor="middle" class="small">Filter temuan</text>
+<path d="M825 1250 V1320" class="line"/><path d="M515 1250 V1320 H825" class="line"/><path d="M1135 1250 V1320 H825" class="line"/><path d="M205 1250 V1320 H825" class="line"/>
+<rect x="580" y="1320" width="440" height="85" rx="14" class="end"/><text x="800" y="1355" text-anchor="middle" class="label">Refresh tampilan dan catat aktivitas</text><text x="800" y="1382" text-anchor="middle" class="small">Pengguna dapat berpindah halaman</text>
+<path d="M800 1405 V1470" class="line"/>
+<polygon points="800,1470 960,1540 800,1610 640,1540" class="decision"/><text x="800" y="1535" text-anchor="middle" class="label">Aksi berikutnya?</text>
+<path d="M640 1540 H480 V1625" class="line"/><text x="520" y="1530" class="small">Navigasi ulang</text>
+<rect x="320" y="1625" width="320" height="55" rx="14" class="box"/><text x="480" y="1660" text-anchor="middle" class="label">Kembali ke menu utama</text>
+<path d="M960 1540 H1120 V1625" class="line"/><text x="1010" y="1530" class="small">Logout</text>
+<rect x="980" y="1625" width="280" height="55" rx="14" class="end"/><text x="1120" y="1660" text-anchor="middle" class="label">Selesai / kembali login</text>
+</svg>

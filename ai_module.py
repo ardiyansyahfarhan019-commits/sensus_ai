@@ -42,7 +42,11 @@ def buat_fitur_rumah_tangga(df):
     g["luas_per_kapita"] = g["luas_rumah_m2"] / g["jumlah_art"]
     g["status_rumah_ord"] = g["status_rumah"].map({s: i for i, s in enumerate(STATUS_RUMAH)})
     g["air_ord"] = g["sumber_air"].map({s: i for i, s in enumerate(SUMBER_AIR)})
-    return g.reset_index()
+    # Jangan mengisi atribut rumah yang hilang dengan angka fiktif.
+    g = g.replace([np.inf, -np.inf], np.nan).dropna(subset=FITUR)
+    lengkap = d[["umur", "penghasilan_bulanan", "pend_ord"]].notna().all(axis=1)
+    cacat = d.loc[~lengkap, "no_kk"]
+    return g.loc[(g.index != "") & ~g.index.isin(cacat)].reset_index()
 
 
 def latih_model(hh, k=3):
@@ -86,6 +90,8 @@ def deteksi_anomali(df, pakai_ml=True):
     n_kepala = d.groupby("no_kk")["hubungan_keluarga"].transform(lambda s: (s == "Kepala Keluarga").sum())
 
     aturan = {
+        "Identitas, tanggal lahir, atau nomor KK belum lengkap.":
+            d["umur"].isna() | (d["umur"] < 0) | d["nama"].eq("") | d["no_kk"].eq(""),
         "Periksa status perkawinan untuk warga di bawah 17 tahun.":
             (d["umur"] < 17) & (d["status_perkawinan"] != "Belum Kawin"),
         "Periksa pekerjaan atau penghasilan untuk warga di bawah 15 tahun.":
@@ -105,17 +111,20 @@ def deteksi_anomali(df, pakai_ml=True):
         for i in np.flatnonzero(mask.to_numpy()):
             pesan[i].append(teks)
     for i, r in enumerate(d.itertuples()):
-        pesan[i].extend(validasi_nik(r.nik, r.tanggal_lahir, r.jenis_kelamin))
+        if pd.notna(r.tanggal_lahir):
+            pesan[i].extend(validasi_nik(r.nik, r.tanggal_lahir, r.jenis_kelamin))
 
     d["masalah"] = ["; ".join(p) for p in pesan]
     d["jumlah_masalah"] = [len(p) for p in pesan]
 
     d["outlier_ml"], d["skor_anomali"] = False, 0.0
-    if pakai_ml and len(d) >= 50:
-        X = StandardScaler().fit_transform(d[["umur", "penghasilan_bulanan", "pend_ord", "jumlah_art"]])
+    fitur = d[["umur", "penghasilan_bulanan", "pend_ord", "jumlah_art"]].replace([np.inf, -np.inf], np.nan).dropna()
+    if pakai_ml and len(fitur) >= 50:
+        X = StandardScaler().fit_transform(fitur)
         iso = IsolationForest(contamination=0.01, random_state=42).fit(X)
-        d["outlier_ml"] = iso.predict(X) == -1
-        d["skor_anomali"] = -iso.decision_function(X)
+        d.loc[fitur.index, "outlier_ml"] = iso.predict(X) == -1
+        d.loc[fitur.index, "skor_anomali"] = -iso.decision_function(X)
+    d.attrs["jumlah_ml"] = len(fitur) if pakai_ml else 0
     d["status_validasi"] = np.where(d["jumlah_masalah"] > 0, "Pelanggaran aturan",
                                     np.where(d["outlier_ml"], "Outlier statistik", "Normal"))
     return d

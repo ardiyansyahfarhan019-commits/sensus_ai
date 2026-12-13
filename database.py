@@ -2,21 +2,29 @@
 import os
 import re
 from datetime import date, datetime
+from functools import lru_cache
 import pandas as pd
 from pymongo import MongoClient, ASCENDING
 from pymongo.errors import PyMongoError
 
 from utils import hitung_umur, BINS, LABEL_UMUR
 
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://127.0.0.1:27017")
 DB_NAME = os.getenv("DB_NAME", "sensus_db")
 COLLECTION = "penduduk"
 MODE_DEMO = os.getenv("SENSUS_DEMO", "1" if DB_NAME == "sensus_live" else "0") == "1"
+DEMO_PUBLIK = os.getenv("SENSUS_DEMO_PUBLIK") == "1"
+
+
+@lru_cache(maxsize=1)
+def get_client():
+    """Satu pool koneksi untuk seluruh koleksi dan sesi Streamlit."""
+    return MongoClient(MONGO_URI, serverSelectionTimeoutMS=4000, connectTimeoutMS=3000,
+                       appname="SensusAI")
 
 
 def get_database():
-    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000)
-    return client[DB_NAME]
+    return get_client()[DB_NAME]
 
 
 def get_collection():
@@ -92,17 +100,30 @@ def load_df(col, query=None, *, skip=0, limit=0, fields=None):
     if limit:
         cursor = cursor.sort([("nama", ASCENDING), ("nik", ASCENDING)]).skip(skip).limit(limit)
     docs = list(cursor)
-    nomor = list({d["no_kk"] for d in docs})
+    nomor = list({d["no_kk"] for d in docs if d.get("no_kk")})
     keluarga = {d["_id"]: d for d in col.database["keluarga"].find({"_id": {"$in": nomor}})}
     for doc in docs:
-        if doc["no_kk"] in keluarga:
+        if doc.get("no_kk") in keluarga:
             rumah = keluarga[doc["no_kk"]]
             doc.update({k: rumah[k] for k in KOLOM_KK if k in rumah and (fields is None or k in fields)})
+            if (fields is None or "diperbarui" in fields) and rumah.get("diperbarui"):
+                doc["diperbarui"] = max(doc.get("diperbarui") or datetime.min, rumah["diperbarui"])
     df = pd.DataFrame(docs)
     if df.empty:
         return df
-    df["tanggal_lahir"] = pd.to_datetime(df["tanggal_lahir"])
-    df["umur"] = df["tanggal_lahir"].apply(hitung_umur)
+    wajib = set(fields or (*KOLOM_KK, "nama", "jenis_kelamin", "agama", "pendidikan", "pekerjaan",
+                            "hubungan_keluarga", "status_perkawinan", "penghasilan_bulanan"))
+    for k in sorted(wajib | {"nik", "no_kk", "tanggal_lahir"}):
+        if k not in df:
+            df[k] = None
+    for k in ("nik", "no_kk", "nama", "kecamatan", "kelurahan", "jenis_kelamin", "pendidikan", "pekerjaan", "agama"):
+        if k in df:
+            df[k] = df[k].astype("str").fillna("")
+    for k in ("penghasilan_bulanan", "daya_listrik", "luas_rumah_m2"):
+        if k in df:
+            df[k] = pd.to_numeric(df[k], errors="coerce")
+    df["tanggal_lahir"] = pd.to_datetime(df["tanggal_lahir"], errors="coerce", format="mixed")
+    df["umur"] = df["tanggal_lahir"].apply(lambda t: hitung_umur(t) if pd.notna(t) else float("nan"))
     df["kelompok_umur"] = pd.cut(df["umur"], bins=BINS, labels=LABEL_UMUR, right=False)
     return df
 
@@ -163,7 +184,7 @@ def find_kk_member(col, no_kk):
 def insert_one(col, doc):
     # Simpan warga dengan atribut rumah sementara agar tetap terbaca jika
     # penulisan koleksi keluarga gagal atau proses berhenti di tengah jalan.
-    hasil = col.insert_one(doc.copy())
+    hasil = col.insert_one({**doc, "diperbarui": datetime.now()})
     try:
         simpan_kk(col, doc)
         col.update_one({"_id": hasil.inserted_id}, {"$unset": dict.fromkeys(KOLOM_KK, "")})
@@ -176,7 +197,8 @@ def ubah_keluarga(col, nomor, nilai):
     lama = find_kk_member(col, nomor)
     if not lama:
         return False
-    rumah = {k: nilai.get(k, lama[k]) for k in KOLOM_KK}
+    rumah = {k: nilai.get(k, lama.get(k)) for k in KOLOM_KK}
+    rumah["diperbarui"] = datetime.now()
     col.database["keluarga"].update_one({"_id": nomor}, {"$set": rumah}, upsert=True)
     return True
 
@@ -187,7 +209,8 @@ def insert_many(col, docs):
         keluarga.setdefault(doc["no_kk"], doc)
     for doc in keluarga.values():
         simpan_kk(col, doc)
-    col.insert_many([{k: v for k, v in doc.items() if k not in KOLOM_KK} for doc in docs])
+    kini = datetime.now()
+    col.insert_many([{**{k: v for k, v in doc.items() if k not in KOLOM_KK}, "diperbarui": kini} for doc in docs])
 
 
 def update_by_nik(col, nik, values):
@@ -196,10 +219,11 @@ def update_by_nik(col, nik, values):
     anggota = col.find_one({"nik": nik}, {"no_kk": 1})
     if not anggota:
         return 0
-    hasil = col.update_one({"_id": anggota["_id"]}, {"$set": values}) if values else None
-    if alamat is not None:
+    values["diperbarui"] = datetime.now()
+    hasil = col.update_one({"_id": anggota["_id"]}, {"$set": values})
+    if alamat is not None and (find_kk_member(col, anggota["no_kk"]) or {}).get("alamat") != alamat:
         ubah_keluarga(col, anggota["no_kk"], {"alamat": alamat})
-    return hasil.modified_count if hasil else 0
+    return hasil.matched_count
 
 
 def delete_by_nik(col, nik):

@@ -9,6 +9,7 @@ cl = mongomock.MongoClient()["t"]
 col, ucol, lcol = cl["penduduk"], cl["pengguna"], cl["log"]
 db.get_collection, db.get_users_collection, db.get_log_collection = (lambda: col), (lambda: ucol), (lambda: lcol)
 db.MODE_DEMO = True
+db.DEMO_PUBLIK = False
 db.setup_indexes(col); db.insert_many(col, generate_penduduk(800))
 
 # ---- unit test auth
@@ -25,6 +26,11 @@ assert auth.ganti_password(ucol, "budi", "rahasia1", "baru1234")[0] and auth.aut
 assert auth.hapus_pengguna(ucol, "budi")[0]
 assert all(auth.izin_percobaan_login(ucol, "alamat_uji", maksimum=2) for _ in range(2))
 assert not auth.izin_percobaan_login(ucol, "alamat_uji", maksimum=2)
+for _ in range(8):
+    assert auth.izin_percobaan_login(ucol, "sukses", "uji", maksimum=2)
+    auth.login_berhasil(ucol, "sukses", "uji")
+for n in (1, 2, 5, 20):
+    assert len(generate_penduduk(n, seed=n)) >= n
 print("unit test auth OK")
 
 from streamlit.testing.v1 import AppTest
@@ -94,6 +100,9 @@ for role, uname in [("admin", "admin"), ("user", "user")]:
             next(s for s in at.selectbox if s.label == "Kecamatan").select(kecamatan).run()
             assert not at.exception
             assert int(at.metric[0].value.replace(",", "")) == len(db.load_df(col).query("kecamatan == @kecamatan"))
+            next(b for b in at.button if b.label == "Reset filter").click().run()
+            assert not at.exception and int(at.metric[0].value.replace(",", "")) == col.count_documents({})
+            assert at.metric[5].label == "Warga dengan temuan"
         if m == "Penduduk":
             subs = [x.value for x in at.subheader]
             dl = [b for b in at.get("download_button")]
@@ -107,6 +116,12 @@ for role, uname in [("admin", "admin"), ("user", "user")]:
             assert len(df0) == 50
             next(x for x in at.number_input if x.label == "Halaman").set_value(2).run()
             assert df0.nik[0] != at.dataframe[0].value.nik[0]
+            if role == "admin":
+                nomor = at.dataframe[0].value.no_kk[0]
+                next(b for b in at.button if b.label == "Detail KK").click().run()
+                assert not at.exception and at.text_input(key="detail_kk").value == nomor
+                at.button(key="batal_kk").click().run()
+                assert not at.exception
             print("  hak akses Data Penduduk sesuai untuk", role)
 print("log aktivitas:", lcol.count_documents({}), "entri")
 # Warga pertama dapat dicatat sebelum ada data analitik.
@@ -166,6 +181,23 @@ at.session_state["user"] = {"username": "user", "role": "admin", "nama": "Petuga
 at.run()
 assert at.session_state["user"]["role"] == "user"
 assert not any(b.key == "nav_Pemeriksaan data" for b in at.button)
+with patch.object(auth, "pengguna_aktif", side_effect=AutoReconnect("uji")):
+    at.run()
+    assert not at.exception and any("MongoDB" in e.value for e in at.error)
+next(b for b in at.button if b.label == "Coba lagi").click().run()
+assert not at.exception and not at.error
+next(b for b in at.button if b.label == "Keluar").click().run()
+assert not at.exception and "user" not in at.session_state
+db.reset_penduduk(col)
+col.insert_one({"nik": "3273000000000002", "tanggal_lahir": "tidak valid", "no_kk": kk})
+at.session_state["user"] = {"username": "admin", "role": "admin", "nama": "Admin"}
+at.run()
+assert not at.exception and at.metric[4].value == "1"
+at.button(key="nav_Pemeriksaan data").click().run()
+assert not at.exception
+next(b for b in at.button if b.label == "Tinjau").click().run()
+assert not at.exception
+print("Reset, login berulang, gangguan MongoDB, logout dan data lama tidak lengkap OK")
 print("Alur warga pertama, KK terdaftar, dan kompatibilitas data lama OK")
 demo_besar = generate_penduduk(2500)
 assert len({d["nik"] for d in demo_besar}) == len(demo_besar) >= 2500

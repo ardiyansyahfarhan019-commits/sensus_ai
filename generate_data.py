@@ -152,16 +152,21 @@ def _suntik_anomali(rows, today, nik_set):
     """Sisipkan beberapa data janggal agar fitur deteksi anomali AI punya bahan uji."""
     rnd = random.Random(7)
     umur = lambda r: hitung_umur(r["tanggal_lahir"], today)
-    anak = rnd.sample([r for r in rows if umur(r) < 12], 4)
+    kandidat = [r for r in rows if umur(r) < 12]
+    anak = rnd.sample(kandidat, min(len(kandidat), 4))
     for r in anak[:2]:
         r["status_perkawinan"] = "Kawin"
     for r in anak[2:]:
         r["pekerjaan"], r["penghasilan_bulanan"] = "PNS", 6_500_000
-    for r in rnd.sample([r for r in rows if r["pekerjaan"] == "Belum/Tidak Bekerja" and umur(r) >= 20], 2):
+    kandidat = [r for r in rows if r["pekerjaan"] == "Belum/Tidak Bekerja" and umur(r) >= 20]
+    for r in rnd.sample(kandidat, min(len(kandidat), 2)):
         r["penghasilan_bulanan"] = 25_000_000
     remaja = [r for r in rows if 14 <= umur(r) <= 18]
-    rnd.choice(remaja)["pendidikan"] = "S2/S3"
+    if remaja:
+        rnd.choice(remaja)["pendidikan"] = "S2/S3"
     dewasa = [r for r in rows if umur(r) >= 25]
+    if not dewasa:
+        return
     asli = rnd.choice(dewasa)
     dup = dict(asli)
     dup["nik"] = _nik_unik(asli["nik"][:-4], 9999, nik_set)
@@ -172,6 +177,8 @@ def _suntik_anomali(rows, today, nik_set):
 
 
 def generate_penduduk(jumlah=800, seed=42):
+    if jumlah < 1:
+        raise ValueError("Jumlah penduduk harus positif.")
     random.seed(seed)
     Faker.seed(seed)
     today, rows, nik_set, idx = date.today(), [], set(), 1
@@ -189,10 +196,15 @@ if __name__ == "__main__":
     ap.add_argument("--jumlah", type=int, default=800)
     ap.add_argument("--reset", action="store_true", help="hapus data lama dulu")
     a = ap.parse_args()
-    col = db.get_collection()
     if not db.MODE_DEMO:
         ap.error("Aktifkan SENSUS_DEMO=1 dan pilih database khusus demo.")
+    if a.jumlah < 1:
+        ap.error("Jumlah penduduk harus positif.")
+    col = db.get_collection()
     db.setup_indexes(col)
+    if not a.reset and (col.find_one({}, {"_id": 1}) or col.database.keluarga.find_one({}, {"_id": 1})):
+        print("Database sudah berisi data. Tidak ada perubahan. Jalankan aplikasi untuk melanjutkan.")
+        raise SystemExit(0)
     docs = generate_penduduk(a.jumlah)
     if a.reset:
         print(f"Cadangan demo: {db.ganti_data_demo(col, docs)}")

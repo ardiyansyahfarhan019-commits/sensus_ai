@@ -28,11 +28,13 @@ def _validasi_password(password, minimum):
 
 
 # ------------------------------------------------------------ pengguna
-def setup(ucol, *, demo=False):
+def setup(ucol, *, demo=False, publik=False):
     """Index unik username + buat akun awal jika koleksi masih kosong."""
     ucol.create_index("username", unique=True)
     if ucol.count_documents({}, limit=1):
         return
+    if publik:
+        raise ValueError("Akun demo publik belum siap. Jalankan ulang peluncur ngrok.")
     if demo:
         buat_pengguna(ucol, "admin", PASSWORD_DEFAULT["admin"], "admin", "Administrator")
         buat_pengguna(ucol, "user", PASSWORD_DEFAULT["user"], "user", "Petugas Sensus")
@@ -47,19 +49,19 @@ def pengguna_aktif(ucol, username):
     return ucol.find_one({"username": username}, {"_id": 0, "username": 1, "nama": 1, "role": 1})
 
 
+def _batas_login(username, alamat, maksimum):
+    jendela = int(datetime.now(timezone.utc).timestamp()) // 600
+    if alamat:
+        yield f"{jendela}:jaringan:{alamat}", maksimum * 6, jendela
+    yield f"{jendela}:akun:{username.strip().lower()[:64]}", maksimum, jendela
+
+
 def izin_percobaan_login(ucol, username, alamat="", maksimum=5):
     """Batasi percobaan lintas sesi dalam jendela 10 menit."""
     col = ucol.database["percobaan_login"]
     col.create_index("kedaluwarsa", expireAfterSeconds=0)
-    kini = datetime.now(timezone.utc)
-    jendela = int(kini.timestamp()) // 600
-    batas = datetime.fromtimestamp((jendela + 1) * 600, timezone.utc) + timedelta(minutes=10)
-    akun = username.strip().lower()[:64]
-    kunci_batas = [("akun", akun, maksimum)]
-    if alamat:
-        kunci_batas.insert(0, ("jaringan", alamat, maksimum * 6))
-    for jenis, nilai, limit in kunci_batas:
-        kunci = f"{jendela}:{jenis}:{nilai}"
+    for kunci, limit, jendela in _batas_login(username, alamat, maksimum):
+        batas = datetime.fromtimestamp((jendela + 1) * 600, timezone.utc) + timedelta(minutes=10)
         query = {"_id": kunci}
         perubahan = {"$inc": {"jumlah": 1}, "$setOnInsert": {"kedaluwarsa": batas}}
         try:
@@ -69,6 +71,13 @@ def izin_percobaan_login(ucol, username, alamat="", maksimum=5):
         if d["jumlah"] > limit:
             return False
     return True
+
+
+def login_berhasil(ucol, username, alamat=""):
+    """Kembalikan kuota satu login sukses tanpa menghapus kegagalan pengguna lain."""
+    col = ucol.database["percobaan_login"]
+    for kunci, _, _ in _batas_login(username, alamat, 5):
+        col.update_one({"_id": kunci, "jumlah": {"$gt": 0}}, {"$inc": {"jumlah": -1}})
 
 
 def buat_pengguna(ucol, username, password, role, nama, *, minimum=6):

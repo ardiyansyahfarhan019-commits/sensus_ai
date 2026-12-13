@@ -70,8 +70,9 @@ CSS = """
 [class*="st-key-card_"] {border-top:1px solid var(--line);padding-top:.7rem}
 h3 {font-size:1.12rem !important;color:var(--ink)}
 [data-testid="stForm"] {border:0;padding:0}
-[data-testid="stFormSubmitButton"] button {background:var(--accent);color:white;border-color:var(--accent)}
-[data-testid="stFormSubmitButton"] button:hover {background:#173e32;color:white}
+[data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"],
+[data-testid="stFormSubmitButton"] button[kind="primary"] {background:var(--accent);color:white;border-color:var(--accent)}
+.st-key-hapus_warga button {color:#a8372b;border-color:#d4928d}
 button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 @media(max-width:1100px){
   .st-key-navbar [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {grid-template-columns:minmax(0,1fr) auto;gap:0 .75rem}
@@ -98,16 +99,31 @@ button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 .st-key-mode_kelola button[aria-checked="true"] {
   background:#deeee5;color:#134e3d;border-color:var(--accent)
 }
-.st-key-edit_actions,.st-key-input_actions {flex-wrap:nowrap;gap:.5rem}
+.st-key-edit_actions,.st-key-input_actions {flex-wrap:wrap;gap:.5rem}
 :is(.st-key-edit_actions,.st-key-input_actions) button {min-height:44px;padding-inline:.65rem}
 .st-key-filter_temuan button {min-height:44px;border-radius:4px}
 .st-key-filter_temuan button[kind="primary"] {background:#deeee5;color:#134e3d;border-color:var(--accent)}
+@media(max-width:1100px){
+  .st-key-kpi [data-testid="stHorizontalBlock"]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+  .st-key-kpi [data-testid="stColumn"]{width:100%;min-width:0}
+}
 @media(max-width:700px){
   .block-container{padding:.65rem .85rem 3rem}
   .st-key-loginbox{margin-top:2rem}
+  .st-key-navlinks {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.25rem;overflow:visible}
+  .st-key-navlinks :is(.stElementContainer,.stButton,button){width:100%;min-width:0}
+  .st-key-navlinks button {white-space:normal;padding:.35rem}
+  .st-key-navlinks button p {font-size:.8rem}
+  .st-key-penduduk_toolbar [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(3)) {
+    grid-template-columns:minmax(0,1fr) auto
+  }
+  .st-key-penduduk_toolbar [data-testid="stColumn"]:first-child {grid-column:1/-1}
+  .st-key-filter_temuan,.st-key-edit_actions,.st-key-input_actions {flex-wrap:wrap}
+  [data-testid="stDataFrame"] {max-width:100%;overflow-x:auto}
   .st-key-kpi [data-testid="stHorizontalBlock"]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
   .st-key-kpi [data-testid="stColumn"]{width:100%;min-width:0}
   [data-testid="stMetricLabel"] p{white-space:normal}
+  [data-testid="stMetricValue"]{font-size:clamp(1.35rem,5.5vw,1.75rem)}
 }
 </style>
 """.replace("FONT_DATA", FONT_DATA)
@@ -123,7 +139,8 @@ CSS_GELAP = """
 .stApp [data-testid="stBaseButton-secondary"] {background:#23352d;color:var(--ink);border-color:var(--line)}
 .st-key-navlinks button[kind="primary"],.st-key-filter_temuan button[kind="primary"],
 .st-key-mode_kelola button[aria-checked="true"] {background:#315b4b;color:#effff6}
-.stApp [data-testid="stFormSubmitButton"] button[kind="primary"] {color:#102a20}
+.stApp [data-testid="stFormSubmitButton"] button:is([kind="primary"],[kind="primaryFormSubmit"]) {color:#102a20}
+.stApp .st-key-hapus_warga button {color:#ffb6aa;border-color:#d4928d}
 :is(.stApp,[data-testid="stPopoverBody"],[role="dialog"]) [data-baseweb="input"],
 :is(.stApp,[data-testid="stPopoverBody"],[role="dialog"]) [data-baseweb="select"] > div,
 [data-testid="stPopoverBody"],[role="dialog"],[role="listbox"] {background:#23352d;color:var(--ink)}
